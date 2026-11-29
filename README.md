@@ -26,6 +26,28 @@ PR URL → [GitHub client] → diff + file contents
 
 ---
 
+## How Flagsmith is used
+
+Flagsmith is integrated across both the read-only analysis lane and the human-approved execution saga via [`backend/flagsmith_client.py`](backend/flagsmith_client.py) (authenticating with `Authorization: Api-Key <org_token>`):
+
+1. **Versioning Auto-Detection & Preflight (`GET /environments/{env_key}/`):**
+   Reads each configured environment's `id` and `use_v2_feature_versioning` flag, exposing live connectivity in `GET /api/health?deep=true`. FlagGuard supports **both legacy environments and Flagsmith Feature Versioning v2 environments**.
+2. **Case-Insensitive Flag Collision Check (`GET /projects/{pid}/features/`):**
+   Paginates through existing project features during Lane 1 analysis to detect collisions with LLM-proposed flag names (case-insensitively), proposing a `_vN` suffix or allowing reuse of the existing flag in the Approval Gate.
+3. **Framework-Native SDK Code Generation (`backend/templates/`):**
+   Instead of letting the LLM invent SDK syntax, FlagGuard detects the file's language/framework and renders deterministic Flagsmith wrap templates for **Python server** (`get_environment_flags().is_feature_enabled`), **Node server** (`getEnvironmentFlags().isFeatureEnabled`), **React** (`useFlags`), and **browser JS/TS** (`flagsmith.hasFeature`), plus warns when the Flagsmith SDK is missing from project dependencies.
+4. **Human-Gated Feature Creation (`POST /projects/{pid}/features/`):**
+   Only after human approval does the saga idempotently create the Flagsmith feature with `default_enabled: false`.
+5. **Per-Environment Rollout States (`dark_launch` vs `kill_switch`):**
+   Sets Development and Production states according to the approved `rollout_mode` (`enable_in_prod=true` requires double-confirmation `confirm_production=true`):
+   - **Legacy environments:** `PATCH /environments/{env_key}/featurestates/{id}/`
+   - **v2 versioned environments:** `POST /environments/{env_id}/features/{feature_id}/versions/` (`publish_immediately: true`, `feature_states_to_update`) + `POST .../versions/{uuid}/publish/`
+6. **One-Click Soft & Hard Rollback (`Audit Log`):**
+   - **Soft rollback:** disables the flag across all environments (routing through v1 or v2 publish) and appends a rollback notice to the GitHub PR summary comment.
+   - **Hard rollback:** permanently deletes the feature via `DELETE /projects/{pid}/features/{fid}/` (requires `confirm_hard=true`).
+
+---
+
 ## Quickstart
 
 ### 1. Prerequisites
@@ -36,13 +58,20 @@ PR URL → [GitHub client] → diff + file contents
 - A GitHub fine-grained PAT (Pull requests R/W, Contents R, Metadata R)
 - A Gemini API key (or OpenAI API key)
 
-### 2. Configure
+### 2. Configure (`backend/.env`)
 
 ```bash
 cd backend
 cp ../.env.example .env
-# Edit .env — the verify script will walk you through Flagsmith values
 ```
+
+Fill in the required variables in `backend/.env`:
+- **LLM:** `LLM_PROVIDER` (`gemini` or `openai`), `LLM_MODEL` (e.g. `gemini-2.5-flash`), and `GEMINI_API_KEY` / `OPENAI_API_KEY`.
+- **GitHub:** `GITHUB_TOKEN` (fine-grained PAT: Pull requests R/W, Contents R, Metadata R) and `GITHUB_ALLOWED_REPOS` (`owner/repo` comma-separated allowlist).
+- **Flagsmith:**
+  - `FLAGSMITH_API_KEY`: Organisation API Key (`ser....`) from **Organisation → Settings → API Keys**.
+  - `FLAGSMITH_PROJECT_ID`: Numeric project ID from your Flagsmith project URL/settings.
+  - `FLAGSMITH_ENVIRONMENTS`: `Name:env_api_key` pairs, e.g. `Development:<dev_key>,Production:<prod_key>` (from each **Environment → Settings → API Key**).
 
 ### 3. Install & run the backend
 
