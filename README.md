@@ -31,7 +31,8 @@ PR URL → [GitHub client] → diff + file contents
 ### 1. Prerequisites
 
 - Python 3.11+
-- A Flagsmith account (SaaS, versioning **off** on your project environments)
+- Node 20+ (for the frontend)
+- A Flagsmith account (SaaS — supports both **legacy** and **Feature Versioning v2** environments)
 - A GitHub fine-grained PAT (Pull requests R/W, Contents R, Metadata R)
 - A Gemini API key (or OpenAI API key)
 
@@ -43,7 +44,7 @@ cp ../.env.example .env
 # Edit .env — the verify script will walk you through Flagsmith values
 ```
 
-### 3. Install backend dependencies
+### 3. Install & run the backend
 
 ```bash
 cd backend
@@ -55,26 +56,45 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-```
-
-### 4. Verify credentials
-
-```bash
 python scripts/verify_credentials.py
-```
-
-The script checks every token, lists your Flagsmith environments, runs a preflight versioning check, and performs a create-then-delete self-test with a `flagguard_selftest_<ts>` flag. Add `--post-test <PR-URL>` to also post a test comment on a sandbox PR.
-
-### 5. Start the backend
-
-```bash
-cd backend
 python main.py
 # or: uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-- Health check: `http://127.0.0.1:8000/api/health`
+- Health check: `http://127.0.0.1:8000/api/health` (`?deep=true` for live checks)
 - API docs: `http://127.0.0.1:8000/docs`
+- Unit & integration tests: `pytest -v` (from `backend/`)
+
+### 4. Install & run the frontend
+
+```bash
+cd frontend
+cp .env.example .env   # optional; Vite proxies /api to 127.0.0.1:8000
+npm install
+npm run dev            # opens http://localhost:5173
+```
+
+### 5. Run the evaluation set (`demo-repo/`)
+
+See [demo-repo/EVAL.md](demo-repo/EVAL.md) for the 6 synthetic diffs (`payment_pricing`, `auth`, `db_migration`, `api_contract`, `config_secrets`, and a low-risk typo fix).
+
+```powershell
+# Offline deterministic triage + scoring check (requires backend venv):
+.\backend\.venv\Scripts\python.exe .\demo-repo\eval_local.py
+
+# Live end-to-end API eval against 6 GitHub PRs:
+.\demo-repo\run_eval.ps1 -ConfigPath .\demo-repo\pr_urls.json
+```
+
+---
+
+## 3-Minute Demo Script
+
+1. **Preflight & Policy Lock:** Show `http://localhost:5173` — point out the green health badge (`FlagGuard v0.2.0`) and open **Policy** to show `Production lock: ALWAYS ON` (server-enforced; `PUT /api/policy` with `production_lock=false` returns `403`).
+2. **Low-Risk Fast Path:** Paste a typo-fix PR URL → live SSE trace streams through `fetch_pr` → `triage` → `score` → lands on `SAFE_NO_ACTION` (`LOW`, zero flags created, optional `"Low risk"` comment button).
+3. **High-Risk PR & Approval Gate:** Paste a pricing/auth PR URL → scores `HIGH` (`>= 70`) → generates a Flagsmith flag + framework SDK wrapper diff → pauses at `PENDING_APPROVAL`.
+4. **Approve & Execute Saga:** Review the side-by-side diff in **Remediation**, keep `dark_launch` (Dev ON, Prod OFF), click **Approve & Execute**. Show the Flagsmith feature created with per-env states and the GitHub PR review suggestion posted.
+5. **Audit & Rollback:** Open **Audit Log** and click **Soft Rollback** → flag disables across all environments and the PR summary comment updates with a rollback notice.
 
 ---
 
@@ -84,26 +104,28 @@ python main.py
 FlagGuard/
 ├── .env.example                  # Template — copy to backend/.env
 ├── README.md
-└── backend/
-    ├── requirements.txt
-    ├── main.py                   # FastAPI app + routes
-    ├── config.py                 # Pydantic-settings; redacts secrets in logs
-    ├── models.py                 # SQLAlchemy ORM + state machine
-    ├── schemas.py                # Pydantic request/response schemas
-    ├── database.py               # Async engine, session factory, init_db
-    ├── trace.py                  # Trace event helpers + SSE queue
-    ├── agent.py                  # Pipeline orchestrator
-    ├── heuristics.py             # Deterministic path/regex triage
-    ├── policy.py                 # Scoring formula + tier logic
-    ├── validate.py               # Syntax + flag-name validation
-    ├── llm_client.py             # Gemini/OpenAI structured output
-    ├── flagsmith_client.py       # Flagsmith Management API client
-    ├── github_client.py          # GitHub REST API client
-    ├── executor.py               # Saga executor + rollback
-    ├── templates/                # Per-framework SDK wrap templates
-    ├── scripts/
-    │   └── verify_credentials.py # Interactive credential verifier
-    └── tests/                    # pytest + respx test suite
+├── backend/
+│   ├── requirements.txt
+│   ├── main.py                   # FastAPI app + routes
+│   ├── config.py                 # Pydantic-settings; redacts secrets in logs
+│   ├── models.py                 # SQLAlchemy ORM + state machine
+│   ├── schemas.py                # Pydantic v2 request/response schemas
+│   ├── database.py               # Async engine, session factory, init_db
+│   ├── trace.py                  # Trace event helpers + SSE queue
+│   ├── agent.py                  # Pipeline orchestrator
+│   ├── heuristics.py             # Deterministic path/regex triage
+│   ├── policy.py                 # Scoring formula + tier logic
+│   ├── validate.py               # Syntax + flag-name validation
+│   ├── llm_client.py             # Gemini/OpenAI structured output
+│   ├── flagsmith_client.py       # Flagsmith Management API client (v1 + v2)
+│   ├── github_client.py          # GitHub REST API client
+│   ├── executor.py               # Saga executor + rollback
+│   ├── templates/                # Per-framework SDK wrap templates
+│   ├── scripts/
+│   │   └── verify_credentials.py # Interactive credential verifier
+│   └── tests/                    # pytest + respx test suite
+├── frontend/                     # React 18 + TypeScript + Vite + Tailwind 3
+└── demo-repo/                    # Multi-language sample repo + 6-diff eval set
 ```
 
 ---

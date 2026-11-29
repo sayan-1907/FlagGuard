@@ -12,10 +12,13 @@ Idempotency contract:
     returns the existing record rather than raising a 400.
   * delete_feature() silently succeeds if the flag does not exist (404).
 
-Versioning preflight:
-  * preflight_versioning() reads each environment and raises
-    FlagsmithVersioningError if use_v2_feature_versioning is True.
-    The agent calls this before any write; it is exposed in /api/health?deep=true.
+Versioning support:
+  * Supports BOTH legacy environments (use_v2_feature_versioning=False, via
+    PATCH /environments/{env_key}/featurestates/{id}/) AND Feature Versioning v2
+    environments (use_v2_feature_versioning=True, via
+    POST /environments/{env_id}/features/{fid}/versions/ + publish).
+  * preflight_versioning() inspects each environment and reports its mode;
+    it is exposed in /api/health?deep=true.
 """
 
 from __future__ import annotations
@@ -75,7 +78,7 @@ class FlagsmithFeature:
     default_enabled: bool
     project: int
     created_date: str = ""
-    type: str = "FLAG"
+    type: str = "STANDARD"
 
 
 @dataclass
@@ -85,6 +88,7 @@ class FlagsmithFeatureState:
     environment: str      # environment key (path identifier)
     enabled: bool
     feature_state_value: Any = None
+    feature_segment: int | None = None
 
 
 @dataclass
@@ -119,6 +123,7 @@ class FlagsmithClient:
             "Accept": "application/json",
         }
         self._client: httpx.AsyncClient | None = None
+        self._env_info_cache: dict[str, FlagsmithEnvironmentInfo] = {}
 
     # ── Context manager ───────────────────────────────────────────────────────
 
@@ -208,48 +213,44 @@ class FlagsmithClient:
     async def get_environment_info(self, env_key: str) -> FlagsmithEnvironmentInfo:
         """
         Fetch metadata for one environment (by its public API key).
-        Used for the versioning preflight check.
+        Cached per FlagsmithClient session.
         """
+        if env_key in self._env_info_cache:
+            return self._env_info_cache[env_key]
         resp = await self._http.get(f"/environments/{env_key}/")
         self._raise_for_status(resp, context=f"GET /environments/{env_key}/")
         d = resp.json()
-        return FlagsmithEnvironmentInfo(
+        info = FlagsmithEnvironmentInfo(
             id=d["id"],
             name=d["name"],
             api_key=d["api_key"],
             use_v2_feature_versioning=d.get("use_v2_feature_versioning", False),
         )
+        self._env_info_cache[env_key] = info
+        return info
 
     # ── Versioning preflight ──────────────────────────────────────────────────
 
     async def preflight_versioning(self) -> list[FlagsmithEnvironmentInfo]:
         """
-        Check every configured environment for v2 feature versioning.
+        Inspect every configured environment for legacy vs v2 feature versioning.
 
-        Raises FlagsmithVersioningError if ANY environment has
-        use_v2_feature_versioning=True, because legacy featurestates
-        PATCH calls will be rejected with 400 by those environments.
+        Both modes are supported:
+          * legacy (use_v2_feature_versioning=False): PATCH /featurestates/{id}/
+          * v2     (use_v2_feature_versioning=True):  POST /features/{id}/versions/ + publish
 
-        Returns the list of FlagsmithEnvironmentInfo on success.
+        Returns the list of FlagsmithEnvironmentInfo.
         """
         infos: list[FlagsmithEnvironmentInfo] = []
-        v2_envs: list[str] = []
-
         for env in self._environments:
             info = await self.get_environment_info(env.key)
             infos.append(info)
-            if info.use_v2_feature_versioning:
-                v2_envs.append(info.name)
-
-        if v2_envs:
-            raise FlagsmithVersioningError(
-                f"The following Flagsmith environments have v2 feature versioning enabled, "
-                f"which is incompatible with FlagGuard's featurestates API calls: "
-                f"{v2_envs}. "
-                "To fix: in the Flagsmith UI go to Environment > Settings and disable "
-                "'Use v2 Feature Versioning', or create a new project with versioning off."
+            logger.debug(
+                "Environment '%s' (id=%d) versioning=%s",
+                info.name,
+                info.id,
+                "v2" if info.use_v2_feature_versioning else "legacy",
             )
-
         return infos
 
     # ── Features (flags) ─────────────────────────────────────────────────────
@@ -268,7 +269,7 @@ class FlagsmithClient:
                 default_enabled=d.get("default_enabled", False),
                 project=d.get("project", self._project_id),
                 created_date=d.get("created_date", ""),
-                type=d.get("type", "FLAG"),
+                type=d.get("type", "STANDARD"),
             )
             for d in raw
         ]
@@ -298,7 +299,6 @@ class FlagsmithClient:
             "name": name,
             "description": description,
             "default_enabled": default_enabled,
-            "type": "FLAG",
         }
         resp = await self._http.post(
             f"/projects/{self._project_id}/features/", json=payload
@@ -327,7 +327,7 @@ class FlagsmithClient:
             default_enabled=d.get("default_enabled", False),
             project=d.get("project", self._project_id),
             created_date=d.get("created_date", ""),
-            type=d.get("type", "FLAG"),
+            type=d.get("type", "STANDARD"),
         )
 
     async def _find_feature_by_name(self, name: str) -> FlagsmithFeature | None:
@@ -373,6 +373,7 @@ class FlagsmithClient:
                 environment=env_key,
                 enabled=d.get("enabled", False),
                 feature_state_value=d.get("feature_state_value"),
+                feature_segment=d.get("feature_segment"),
             )
             for d in raw
         ]
@@ -407,6 +408,66 @@ class FlagsmithClient:
             feature_state_value=d.get("feature_state_value"),
         )
 
+    async def _set_feature_enabled_v2(
+        self,
+        *,
+        env_info: FlagsmithEnvironmentInfo,
+        feature_id: int,
+        feature_state: FlagsmithFeatureState,
+        enabled: bool,
+    ) -> FlagsmithFeatureState:
+        """
+        Update and publish a feature's state in a v2-versioned environment.
+
+        Uses Flagsmith's v2 Feature Versioning API:
+          1. POST /environments/{env_id}/features/{feature_id}/versions/
+             with feature_states_to_update + publish_immediately=True
+          2. If not already published (published_at is None), call
+             POST /environments/{env_id}/features/{feature_id}/versions/{uuid}/publish/
+        """
+        fsv = feature_state.feature_state_value
+        if isinstance(fsv, dict):
+            fsv_payload = fsv
+        elif isinstance(fsv, bool):
+            fsv_payload = {"type": "bool", "boolean_value": fsv}
+        elif isinstance(fsv, int):
+            fsv_payload = {"type": "int", "integer_value": fsv}
+        else:
+            fsv_payload = {"type": "unicode", "string_value": "" if fsv is None else str(fsv)}
+
+        state_update: dict[str, Any] = {
+            "id": feature_state.id,
+            "feature": feature_id,
+            "enabled": enabled,
+            "feature_state_value": fsv_payload,
+        }
+
+        versions_path = f"/environments/{env_info.id}/features/{feature_id}/versions/"
+        resp = await self._http.post(
+            versions_path,
+            json={
+                "publish_immediately": True,
+                "feature_states_to_update": [state_update],
+            },
+        )
+        self._raise_for_status(resp, context=f"POST {versions_path}")
+        ver = resp.json()
+        version_uuid = ver.get("uuid")
+
+        if not ver.get("published_at") and version_uuid:
+            publish_path = f"{versions_path}{version_uuid}/publish/"
+            pub_resp = await self._http.post(publish_path, json={})
+            self._raise_for_status(pub_resp, context=f"POST {publish_path}")
+
+        return FlagsmithFeatureState(
+            id=feature_state.id,
+            feature=feature_id,
+            environment=env_info.api_key,
+            enabled=enabled,
+            feature_state_value=feature_state.feature_state_value,
+            feature_segment=feature_state.feature_segment,
+        )
+
     async def set_feature_enabled_in_env(
         self,
         *,
@@ -416,7 +477,8 @@ class FlagsmithClient:
         enabled: bool,
     ) -> FlagsmithFeatureState:
         """
-        High-level helper: list states, find the environment default, patch it.
+        High-level helper: list states, find the environment default, and
+        enable/disable it using legacy PATCH or v2 versioning+publish.
 
         Args:
             env_key:    Environment public API key.
@@ -427,19 +489,27 @@ class FlagsmithClient:
         Raises:
             FlagsmithError if no environment-level feature state is found.
         """
+        env_info = await self.get_environment_info(env_key)
         states = await self.list_feature_states(env_key=env_key, feature_id=feature_id)
 
-        # The environment-level (non-segment) state has no segment attached.
-        # Flagsmith returns exactly one such state per environment.
+        # Prefer the environment-level (non-segment) state where feature_segment is None.
         env_state = next(
-            (s for s in states if s.id is not None),
-            None,
+            (s for s in states if s.id is not None and s.feature_segment is None),
+            next((s for s in states if s.id is not None), None),
         )
         if env_state is None:
             raise FlagsmithError(
                 f"No feature state found for feature {feature_id} in environment "
                 f"'{env_name}' ({env_key}). "
                 "The flag may not have propagated yet — try again in a moment."
+            )
+
+        if env_info.use_v2_feature_versioning:
+            return await self._set_feature_enabled_v2(
+                env_info=env_info,
+                feature_id=feature_id,
+                feature_state=env_state,
+                enabled=enabled,
             )
 
         return await self.patch_feature_state(

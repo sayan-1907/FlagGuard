@@ -204,8 +204,7 @@ def _guide_flagsmith_ui() -> None:
              NOT the management token — this is the environment's OWN key
           → Set FLAGSMITH_ENVIRONMENTS=Development:B3Hxxx,Production:B3Hyyy  in .env
 
-        IMPORTANT: Create your Flagsmith project with "Feature Versioning" OFF.
-          New project → Settings → uncheck "Use v2 Feature Versioning" if shown.
+        Both legacy and Feature Versioning v2 environments are supported.
     """), indent=4))
 
 
@@ -243,14 +242,9 @@ async def check_flagsmith_environments(settings: Settings, client: FlagsmithClie
             info = await client.get_environment_info(env.key)
             v2 = info.use_v2_feature_versioning
             if v2:
-                _warn(
-                    f"Environment '{env.name}' (key={env.key[:8]}...) has "
-                    f"use_v2_feature_versioning=True — FlagGuard CANNOT write to this environment. "
-                    "Disable it in Flagsmith UI: Environment → Settings → Feature Versioning."
-                )
-                all_ok = False
+                _ok(f"Environment '{env.name}' (id={info.id}) reachable, versioning=v2 (supported ✓)")
             else:
-                _ok(f"Environment '{env.name}' reachable, versioning=legacy ✓")
+                _ok(f"Environment '{env.name}' (id={info.id}) reachable, versioning=legacy ✓")
         except FlagsmithAuthError as exc:
             _fail(f"Environment '{env.name}': {exc}")
             _guide_flagsmith_ui()
@@ -288,8 +282,9 @@ async def run_self_test(settings: Settings, client: FlagsmithClient) -> bool:
         else:
             _warn("Flag created but not found in list_features() — eventual consistency?")
 
-        # Verify environment states exist for each configured env
-        for env in settings.environments:
+        # Verify environment states exist + test toggle (legacy or v2) on first env
+        toggle_ok = True
+        for idx, env in enumerate(settings.environments):
             try:
                 states = await client.list_feature_states(
                     env_key=env.key, feature_id=feature.id
@@ -298,8 +293,26 @@ async def run_self_test(settings: Settings, client: FlagsmithClient) -> bool:
                     f"Environment '{env.name}': {len(states)} feature state(s) "
                     f"(enabled={states[0].enabled if states else '?'})"
                 )
+                if idx == 0:
+                    toggled = await client.set_feature_enabled_in_env(
+                        env_key=env.key,
+                        env_name=env.name,
+                        feature_id=feature.id,
+                        enabled=True,
+                    )
+                    _ok(f"Toggle self-test in '{env.name}' → enabled={toggled.enabled} ✓")
+                    reverted = await client.set_feature_enabled_in_env(
+                        env_key=env.key,
+                        env_name=env.name,
+                        feature_id=feature.id,
+                        enabled=False,
+                    )
+                    _ok(f"Revert self-test in '{env.name}' → enabled={reverted.enabled} ✓")
             except FlagsmithError as exc:
-                _warn(f"Could not read states for '{env.name}': {exc}")
+                _fail(f"Could not read/toggle states for '{env.name}': {exc}")
+                toggle_ok = False
+        if not toggle_ok:
+            return False
 
     except FlagsmithError as exc:
         _fail(f"Could not create test flag: {exc}")

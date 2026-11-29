@@ -1,0 +1,29 @@
+diff --git a/api/users_routes.ts b/api/users_routes.ts
+--- a/api/users_routes.ts
++++ b/api/users_routes.ts
+@@ -1,18 +1,20 @@
+ import { Router, Request, Response } from "express";
+ 
+ export interface UserProfileResponse {
+   id: string;
+   email: string;
+-  fullName: string;
++  displayName: string;
+   plan: string;
++  apiVersion: "2.0";
+ }
+ 
+ export const router = Router();
+ 
+ router.get("/v1/users/:id", async (req: Request, res: Response) => {
+   const payload: UserProfileResponse = {
+     id: req.params.id,
+     email: "user@example.com",
+-    fullName: "Demo User",
++    displayName: "Demo User",
+     plan: "free",
++    apiVersion: "2.0",
+   };
+   return res.status(200).json(payload);
+ });
+

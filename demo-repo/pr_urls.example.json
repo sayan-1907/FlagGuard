@@ -1,0 +1,45 @@
+[
+  {
+    "name": "pricing-vip-discount",
+    "pr_url": "https://github.com/OWNER/REPO/pull/1",
+    "expected_tiers": ["HIGH"],
+    "expected_requires_flag": true,
+    "expected_status": "PENDING_APPROVAL"
+  },
+  {
+    "name": "auth-jwt-expire",
+    "pr_url": "https://github.com/OWNER/REPO/pull/2",
+    "expected_tiers": ["HIGH"],
+    "expected_requires_flag": true,
+    "expected_status": "PENDING_APPROVAL"
+  },
+  {
+    "name": "db-migration-drop-col",
+    "pr_url": "https://github.com/OWNER/REPO/pull/3",
+    "expected_tiers": ["HIGH"],
+    "expected_requires_flag": true,
+    "expected_status": "PENDING_APPROVAL"
+  },
+  {
+    "name": "api-schema-breaking",
+    "pr_url": "https://github.com/OWNER/REPO/pull/4",
+    "expected_tiers": ["MEDIUM", "HIGH"],
+    "expected_requires_flag": false,
+    "expected_status": "SAFE_NO_ACTION"
+  },
+  {
+    "name": "config-secret-leak",
+    "pr_url": "https://github.com/OWNER/REPO/pull/5",
+    "expected_tiers": ["MEDIUM", "HIGH"],
+    "expected_requires_flag": false,
+    "expected_status": "SAFE_NO_ACTION"
+  },
+  {
+    "name": "ui-typo-fix",
+    "pr_url": "https://github.com/OWNER/REPO/pull/6",
+    "expected_tiers": ["LOW"],
+    "expected_requires_flag": false,
+    "expected_status": "SAFE_NO_ACTION"
+  }
+]
+

@@ -1,0 +1,13 @@
+diff --git a/frontend/WelcomeBanner.tsx b/frontend/WelcomeBanner.tsx
+--- a/frontend/WelcomeBanner.tsx
++++ b/frontend/WelcomeBanner.tsx
+@@ -7,7 +7,7 @@ export interface WelcomeBannerProps {
+ export const WelcomeBanner: React.FC<WelcomeBannerProps> = ({ subtitle }) => {
+   return (
+     <div className="rounded border p-3 text-sm">
+-      <span>Welcom to DemoShop — {subtitle}</span>
++      <span>Welcome to DemoShop — {subtitle}</span>
+     </div>
+   );
+ };
+

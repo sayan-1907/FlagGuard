@@ -1,0 +1,11 @@
+diff --git a/migrations/004_drop_legacy_token.sql b/migrations/004_drop_legacy_token.sql
+--- a/migrations/004_drop_legacy_token.sql
++++ b/migrations/004_drop_legacy_token.sql
+@@ -5,3 +5,6 @@ CREATE TABLE IF NOT EXISTS user_sessions (
+     refresh_token_hash VARCHAR(255) NOT NULL,
+     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+ );
++
++-- Destructive schema migration: drops column immediately without backfill guard
++ALTER TABLE user_sessions DROP COLUMN legacy_token;
+

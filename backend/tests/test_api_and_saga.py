@@ -133,7 +133,29 @@ def _mock_github_pr(router: respx.MockRouter, *, head_sha: str = HEAD_SHA, risky
         )
 
 
-def _mock_flagsmith_read_and_write(router: respx.MockRouter):
+def _mock_flagsmith_read_and_write(router: respx.MockRouter, *, v2: bool = False):
+    router.get("https://api.flagsmith.com/api/v1/environments/dev_env_key_123/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 11,
+                "name": "Development",
+                "api_key": "dev_env_key_123",
+                "use_v2_feature_versioning": v2,
+            },
+        )
+    )
+    router.get("https://api.flagsmith.com/api/v1/environments/prod_env_key_456/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 12,
+                "name": "Production",
+                "api_key": "prod_env_key_456",
+                "use_v2_feature_versioning": v2,
+            },
+        )
+    )
     router.get("https://api.flagsmith.com/api/v1/projects/101/features/").mock(
         return_value=httpx.Response(200, json={"results": [], "next": None})
     )
@@ -155,18 +177,40 @@ def _mock_flagsmith_read_and_write(router: respx.MockRouter):
             json={"results": [{"id": 701, "feature": 999, "enabled": False}], "next": None},
         )
     )
-    router.patch("https://api.flagsmith.com/api/v1/environments/dev_env_key_123/featurestates/701/").mock(
-        return_value=httpx.Response(200, json={"id": 701, "feature": 999, "enabled": True})
-    )
     router.get("https://api.flagsmith.com/api/v1/environments/prod_env_key_456/featurestates/").mock(
         return_value=httpx.Response(
             200,
             json={"results": [{"id": 702, "feature": 999, "enabled": False}], "next": None},
         )
     )
-    router.patch("https://api.flagsmith.com/api/v1/environments/prod_env_key_456/featurestates/702/").mock(
-        return_value=httpx.Response(200, json={"id": 702, "feature": 999, "enabled": False})
-    )
+    if v2:
+        dev_versions = router.post("https://api.flagsmith.com/api/v1/environments/11/features/999/versions/").mock(
+            return_value=httpx.Response(
+                201,
+                json={"uuid": "ver-dev-uuid-1", "published_at": None},
+            )
+        )
+        dev_publish = router.post("https://api.flagsmith.com/api/v1/environments/11/features/999/versions/ver-dev-uuid-1/publish/").mock(
+            return_value=httpx.Response(
+                200,
+                json={"uuid": "ver-dev-uuid-1", "published_at": "2026-11-29T12:00:00Z"},
+            )
+        )
+        router.post("https://api.flagsmith.com/api/v1/environments/12/features/999/versions/").mock(
+            return_value=httpx.Response(
+                201,
+                json={"uuid": "ver-prod-uuid-1", "published_at": "2026-11-29T12:00:00Z"},
+            )
+        )
+        return {"dev_versions": dev_versions, "dev_publish": dev_publish}
+    else:
+        router.patch("https://api.flagsmith.com/api/v1/environments/dev_env_key_123/featurestates/701/").mock(
+            return_value=httpx.Response(200, json={"id": 701, "feature": 999, "enabled": True})
+        )
+        router.patch("https://api.flagsmith.com/api/v1/environments/prod_env_key_456/featurestates/702/").mock(
+            return_value=httpx.Response(200, json={"id": 702, "feature": 999, "enabled": False})
+        )
+        return {}
 
 
 @pytest.mark.asyncio
@@ -302,7 +346,7 @@ async def test_full_risky_flow_approve_and_soft_hard_rollback(db_and_client):
             f"/api/audit-log/{exec_audit['id']}/rollback",
             json={"mode": "soft"},
         )
-        assert r_soft.status_code == 200
+        assert r_soft.status_code == 200, r_soft.text
         assert r_soft.json()["mode"] == "soft"
 
         prop_after = (await client.get(f"/api/proposals/{pid}")).json()
@@ -391,4 +435,62 @@ async def test_reject_performs_zero_mutations(db_and_client):
         assert r_rej.status_code == 200
         assert r_rej.json()["status"] == "REJECTED"
         assert r_rej.json()["flagsmith_feature_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_v2_versioning_approve_and_soft_rollback(db_and_client):
+    client, _, _ = db_and_client
+    with respx.mock(assert_all_called=False) as router:
+        _mock_github_pr(router, risky=True)
+        v2_routes = _mock_flagsmith_read_and_write(router, v2=True)
+        dev_versions = v2_routes["dev_versions"]
+        dev_publish = v2_routes["dev_publish"]
+        legacy_patch = router.patch(
+            "https://api.flagsmith.com/api/v1/environments/dev_env_key_123/featurestates/701/"
+        ).mock(return_value=httpx.Response(400, json={"detail": "v2 rejects legacy PATCH"}))
+        router.post("https://api.github.com/repos/acme/shop/pulls/42/reviews").mock(
+            return_value=httpx.Response(
+                201, json={"id": 888, "html_url": f"{PR_URL}#pullrequestreview-888", "state": "COMMENTED"}
+            )
+        )
+        router.post("https://api.github.com/repos/acme/shop/issues/42/comments").mock(
+            return_value=httpx.Response(
+                201, json={"id": 889, "html_url": f"{PR_URL}#issuecomment-889"}
+            )
+        )
+
+        with (
+            patch("llm_client.LLMClient.extract_signals", new=AsyncMock(return_value=high_risk_pricing_signals())),
+            patch("llm_client.LLMClient.draft_remediation", new=AsyncMock(return_value=valid_python_remediation())),
+        ):
+            prop = (await client.post("/api/analyze-pr?wait=true", json={"pr_url": PR_URL})).json()
+
+        r_ok = await client.post(
+            f"/api/proposals/{prop['id']}/approve",
+            json={"proposal_hash": prop["payload_hash"], "enable_in_dev": True, "enable_in_prod": False},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["status"] == "EXECUTED"
+        assert not legacy_patch.called
+
+        assert dev_versions.call_count == 1
+        assert dev_publish.call_count == 1
+
+        # Soft rollback also routes through v2 versions+publish
+        audits = (await client.get("/api/audit-log")).json()
+        exec_audit = next(a for a in audits if a["action"] == "EXECUTED")
+        router.get("https://api.github.com/repos/acme/shop/issues/comments/889").mock(
+            return_value=httpx.Response(200, json={"id": 889, "body": "Initial report"})
+        )
+        router.patch("https://api.github.com/repos/acme/shop/issues/comments/889").mock(
+            return_value=httpx.Response(200, json={"id": 889, "body": "Updated"})
+        )
+        r_soft = await client.post(
+            f"/api/audit-log/{exec_audit['id']}/rollback",
+            json={"mode": "soft"},
+        )
+        assert r_soft.status_code == 200, r_soft.text
+        assert dev_versions.call_count == 2
+        assert dev_publish.call_count == 2
+        assert not legacy_patch.called
 
