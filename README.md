@@ -1,7 +1,7 @@
 # FlagGuard
 
 > **AI PR Risk Reviewer + Flagsmith Safety Wrapper**  
-> _"LLM proposes, code disposes."_
+> *"LLM proposes, code disposes."*
 
 FlagGuard autonomously analyses a GitHub PR, scores its deployment risk, and—after a **human approval gate**—creates a Flagsmith feature flag and posts a PR review with a code-wrapping suggestion. Every action is audited and reversible.
 
@@ -9,7 +9,7 @@ FlagGuard autonomously analyses a GitHub PR, scores its deployment risk, and—a
 
 ## Architecture at a glance
 
-```
+```text
 PR URL → [GitHub client] → diff + file contents
        → [Heuristics]    → candidate hunks (deterministic)
        → [LLM]           → structured signals (read-only)
@@ -21,8 +21,8 @@ PR URL → [GitHub client] → diff + file contents
        → [Audit log]     → soft/hard rollback
 ```
 
-**Lane 1 (autonomous, read-only):** fetch, triage, analyse, score, draft, validate.  
-**Lane 2 (human gate):** every write to Flagsmith or GitHub requires explicit approval.
+- **Lane 1 (autonomous, read-only):** fetch, triage, analyse, score, draft, validate.
+- **Lane 2 (human gate):** every write to Flagsmith or GitHub requires explicit approval.
 
 ---
 
@@ -31,10 +31,9 @@ PR URL → [GitHub client] → diff + file contents
 ### 1. Prerequisites
 
 - Python 3.11+
-- Node 20+ (for the frontend, Step 4)
 - A Flagsmith account (SaaS, versioning **off** on your project environments)
 - A GitHub fine-grained PAT (Pull requests R/W, Contents R, Metadata R)
-- A Gemini API key (or OpenAI key)
+- A Gemini API key (or OpenAI API key)
 
 ### 2. Configure
 
@@ -49,6 +48,7 @@ cp ../.env.example .env
 ```bash
 cd backend
 python -m venv .venv
+
 # Windows:
 .venv\Scripts\activate
 # macOS/Linux:
@@ -57,16 +57,13 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 4. Verify credentials (Step 2)
+### 4. Verify credentials
 
 ```bash
 python scripts/verify_credentials.py
 ```
 
-The script checks every token, lists your Flagsmith environments, runs a
-preflight versioning check, and performs a create-then-delete self-test with a
-`flagguard_selftest_<ts>` flag. Add `--post-test <PR-URL>` to also post a test
-comment on a sandbox PR.
+The script checks every token, lists your Flagsmith environments, runs a preflight versioning check, and performs a create-then-delete self-test with a `flagguard_selftest_<ts>` flag. Add `--post-test <PR-URL>` to also post a test comment on a sandbox PR.
 
 ### 5. Start the backend
 
@@ -76,61 +73,60 @@ python main.py
 # or: uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Health check: http://127.0.0.1:8000/api/health  
-API docs: http://127.0.0.1:8000/docs
+- Health check: `http://127.0.0.1:8000/api/health`
+- API docs: `http://127.0.0.1:8000/docs`
 
 ---
 
 ## Project structure
 
-```
-flagguard/
-├── .env.example                  # Template — copy to .env
+```text
+FlagGuard/
+├── .env.example                  # Template — copy to backend/.env
 ├── README.md
-├── backend/
-│   ├── requirements.txt
-│   ├── main.py                   # FastAPI app + routes
-│   ├── config.py                 # Pydantic-settings; redacts secrets in logs
-│   ├── models.py                 # SQLAlchemy ORM + state machine + Pydantic schemas
-│   ├── database.py               # Async engine, session factory, init_db
-│   ├── trace.py                  # Trace event helpers + SSE queue
-│   ├── agent.py                  # Pipeline orchestrator (Step 3)
-│   ├── heuristics.py             # Deterministic path/regex triage (Step 3)
-│   ├── policy.py                 # Scoring formula + tier logic (Step 3)
-│   ├── validate.py               # Syntax + flag-name validation (Step 3)
-│   ├── llm_client.py             # Gemini/OpenAI structured output (Step 3)
-│   ├── flagsmith_client.py       # Flagsmith Management API (Step 2)
-│   ├── github_client.py          # GitHub REST API (Step 2)
-│   ├── executor.py               # Saga executor + rollback (Step 3)
-│   ├── templates/                # Per-framework SDK wrap templates (Step 3)
-│   ├── scripts/
-│   │   └── verify_credentials.py # Interactive credential verifier (Step 2)
-│   └── tests/                    # pytest + respx (Step 3)
-├── frontend/                     # React 18 + Vite + Tailwind (Step 4)
-└── demo-repo/                    # TS/React + Python demo PRs (Step 5)
+└── backend/
+    ├── requirements.txt
+    ├── main.py                   # FastAPI app + routes
+    ├── config.py                 # Pydantic-settings; redacts secrets in logs
+    ├── models.py                 # SQLAlchemy ORM + state machine
+    ├── schemas.py                # Pydantic request/response schemas
+    ├── database.py               # Async engine, session factory, init_db
+    ├── trace.py                  # Trace event helpers + SSE queue
+    ├── agent.py                  # Pipeline orchestrator
+    ├── heuristics.py             # Deterministic path/regex triage
+    ├── policy.py                 # Scoring formula + tier logic
+    ├── validate.py               # Syntax + flag-name validation
+    ├── llm_client.py             # Gemini/OpenAI structured output
+    ├── flagsmith_client.py       # Flagsmith Management API client
+    ├── github_client.py          # GitHub REST API client
+    ├── executor.py               # Saga executor + rollback
+    ├── templates/                # Per-framework SDK wrap templates
+    ├── scripts/
+    │   └── verify_credentials.py # Interactive credential verifier
+    └── tests/                    # pytest + respx test suite
 ```
 
 ---
 
 ## Scoring formula
 
-```
+```text
 score = round(100 × (1 − Π(1 − w[category] × severity/5 × confidence)))
 ```
 
 | Category | Weight |
 |---|---|
-| auth | 0.9 |
-| payment_pricing | 0.9 |
-| db_migration | 0.9 |
-| api_contract | 0.7 |
-| critical_ui | 0.6 |
-| config_secrets | 0.6 |
-| db_query | 0.5 |
-| other | 0.2 |
+| `auth` | 0.9 |
+| `payment_pricing` | 0.9 |
+| `db_migration` | 0.9 |
+| `api_contract` | 0.7 |
+| `critical_ui` | 0.6 |
+| `config_secrets` | 0.6 |
+| `db_query` | 0.5 |
+| `other` | 0.2 |
 
-Risk tiers: **LOW** < 40 · **MEDIUM** 40–69 · **HIGH** ≥ 70  
-`requires_flag` when score ≥ `POLICY_MIN_SCORE` (default 60).
+- **Risk tiers:** **LOW** `< 40` · **MEDIUM** `40–69` · **HIGH** `≥ 70`
+- `requires_flag` is `true` when `score ≥ POLICY_MIN_SCORE` (default `60`).
 
 ---
 
@@ -141,14 +137,14 @@ Risk tiers: **LOW** < 40 · **MEDIUM** 40–69 · **HIGH** ≥ 70
 | `dark_launch` *(default)* | ON | OFF | New code path dormant in production |
 | `kill_switch` | ON | ON | Flag-off reverts to old behaviour |
 
-> **Note:** "dark launch" ≠ "kill switch". Do not confuse them.  
+> **Note:** `"dark_launch"` ≠ `"kill_switch"`.  
 > Creating a flag affects **all** environments simultaneously — it is a production-affecting write requiring human approval.
 
 ---
 
 ## State machine
 
-```
+```text
 ANALYZING ──→ SAFE_NO_ACTION
             ├→ PENDING_APPROVAL ──→ EXECUTING ──→ EXECUTED ──→ ROLLED_BACK
             │                   ├→ REJECTED
@@ -169,16 +165,3 @@ Illegal transitions raise `InvalidTransitionError` and are never silently swallo
 - Optional `X-FlagGuard-Token` header protects all mutating endpoints.
 - Secrets never appear in logs, traces, or API responses.
 - Production lock (`production_lock=true`) is enforced server-side; `PUT /api/policy` rejects any attempt to disable it.
-
----
-
-## Dev notes by step
-
-| Step | What lands |
-|---|---|
-| 1 ✅ | Scaffold, config, models, state machine, database, trace helpers, app skeleton |
-| 2 | Flagsmith client, GitHub client, verify_credentials script |
-| 3 | Heuristics, policy/scoring, LLM client, agent pipeline, executor, full API, tests |
-| 4 | React frontend (dark console theme, approval gate UI) |
-| 5 | demo-repo, 6-diff eval set, 3-minute demo script |
-
